@@ -1,19 +1,62 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from dataclasses import dataclass
+from math import isfinite
+from time import perf_counter
+from uuid import UUID
+
 import json
 import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, status, WebSocket, WebSocketDisconnect
 
+from pydantic import ValidationError
+
 from app.models import (
+    HostAcknowledgement,
     HealthResponse,
     TriggerAccepted,
     TriggerEvent,
     TriggerRequest,
 )
 from app.store import event_store
+
+
+@dataclass
+class PendingAcknowledgement:
+    socket: WebSocket
+    received: float
+    deadline: float
+
+
+def expire_acknowledgements(now: float) -> None:
+    pending = app.state.pending
+    for event_id in [key for key, entry in pending.items() if now >= entry.deadline]:
+        del pending[event_id]
+        event_store.update(event_id, status="timed_out")
+
+
+def handle_acknowledgement(socket: WebSocket, raw: str) -> None:
+    try:
+        ack = HostAcknowledgement.model_validate_json(raw)
+    except ValidationError:
+        return
+    now = perf_counter()
+    pending = app.state.pending.get(ack.event_id)
+    if pending is None or pending.socket is not socket:
+        return
+    del app.state.pending[ack.event_id]
+    if now >= pending.deadline:
+        event_store.update(ack.event_id, status="timed_out")
+        return
+    event_store.update(
+        ack.event_id,
+        status=ack.status,
+        acknowledged_at=datetime.now(timezone.utc),
+        ack_latency_ms=(now - pending.received) * 1000,
+    )
 
 
 @asynccontextmanager
@@ -25,9 +68,15 @@ async def lifespan(app):
     ):
         raise ValueError("DEVICE_HOSTS must be a JSON object mapping device IDs to host IDs")
     app.state.device_hosts = routes
+    timeout = float(os.environ.get("ACK_TIMEOUT_SECONDS", "5"))
+    if not isfinite(timeout) or timeout <= 0:
+        raise ValueError("ACK_TIMEOUT_SECONDS must be a positive finite number")
+    app.state.ack_timeout = timeout
     app.state.hosts = {}
+    app.state.pending: dict[UUID, PendingAcknowledgement] = {}
     yield
     app.state.hosts.clear()
+    app.state.pending.clear()
 
 
 app = FastAPI(
@@ -50,18 +99,24 @@ def health() -> HealthResponse:
     tags=["events"],
 )
 async def create_trigger(trigger: TriggerRequest) -> TriggerAccepted:
+    received = perf_counter()
+    expire_acknowledgements(received)
+    target = app.state.device_hosts.get(trigger.device_id)
     event = TriggerEvent(
+        target=target,
         **trigger.model_dump(),
         event_id=uuid4(),
         received_at=datetime.now(timezone.utc),
     )
     event_store.add(event)
-    target = app.state.device_hosts.get(trigger.device_id)
     delivery = "unmapped"
     if target:
         socket = app.state.hosts.get(target)
         delivery = "host_offline"
         if socket:
+            app.state.pending[event.event_id] = PendingAcknowledgement(
+                socket, received, perf_counter() + app.state.ack_timeout
+            )
             try:
                 await socket.send_json({
                     "command": "switch_workspace", "target": target,
@@ -72,6 +127,11 @@ async def create_trigger(trigger: TriggerRequest) -> TriggerAccepted:
                 if app.state.hosts.get(target) is socket:
                     del app.state.hosts[target]
                 delivery = "send_failed"
+    if delivery != "sent":
+        if delivery != "send_failed" or app.state.pending.pop(event.event_id, None):
+            event_store.update(event.event_id, status=delivery)
+    elif event.event_id in app.state.pending:
+        event_store.update(event.event_id, status="sent")
     return TriggerAccepted(event_id=event.event_id, delivery=delivery)
 
 
@@ -88,7 +148,11 @@ async def connect_host(socket: WebSocket, host_id: str):
     try:
         await socket.accept()
         while True:
-            await socket.receive_text()
+            message = await socket.receive()
+            if message["type"] == "websocket.disconnect":
+                break
+            if message.get("text") is not None:
+                handle_acknowledgement(socket, message["text"])
     except WebSocketDisconnect:
         pass
     finally:
@@ -97,6 +161,7 @@ async def connect_host(socket: WebSocket, host_id: str):
 
 
 @app.get("/api/events", response_model=list[TriggerEvent], tags=["events"])
-def list_events() -> list[TriggerEvent]:
+async def list_events() -> list[TriggerEvent]:
+    expire_acknowledgements(perf_counter())
     return event_store.list()
 
