@@ -15,13 +15,27 @@ class TriggerRequest(BaseModel):
     timestamp: datetime
 
 
+Delivery = Literal["sent", "host_offline", "unmapped", "send_failed", "ignored"]
+
+
+class HostAcknowledgement(BaseModel):
+    event_id: UUID
+    status: Literal["completed", "failed"]
+
+
 class TriggerEvent(TriggerRequest):
     """A trigger event accepted and identified by the server."""
 
     event_id: UUID
     received_at: datetime
     # "ignored" means protection was disabled, so no command was routed.
-    status: Literal["received", "ignored"] = "received"
+    status: Literal[
+        "received", "sent", "completed", "failed", "timed_out",
+        "host_offline", "unmapped", "send_failed", "ignored",
+    ] = "received"
+    target: str | None = None
+    acknowledged_at: datetime | None = None
+    ack_latency_ms: float | None = None
 
 
 class TriggerAccepted(BaseModel):
@@ -29,7 +43,7 @@ class TriggerAccepted(BaseModel):
 
     status: Literal["accepted"] = "accepted"
     event_id: UUID
-    delivery: Literal["sent", "host_offline", "unmapped", "send_failed", "ignored"]
+    delivery: Delivery
 
 
 class ProtectionState(BaseModel):

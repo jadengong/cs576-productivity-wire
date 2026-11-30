@@ -21,6 +21,22 @@ def recv_json(host, timeout=2.0) -> dict:
 # so it is routable as soon as connect() returns.
 
 
+def acknowledge(host, event_id: str, status: str = "completed") -> None:
+    """Reply the way a desktop client does after attempting the switch."""
+    host.send(json.dumps({"event_id": event_id, "status": status}))
+
+
+def wait_for_status(http, event_id: str, expected: str, timeout: float = 2.0) -> dict:
+    """Acks are processed asynchronously, so poll the event history briefly."""
+    deadline = time.monotonic() + timeout
+    while True:
+        event = next(e for e in http.get("/api/events").json() if e["event_id"] == event_id)
+        if event["status"] == expected or time.monotonic() > deadline:
+            assert event["status"] == expected
+            return event
+        time.sleep(0.05)
+
+
 def assert_no_message(host) -> None:
     with pytest.raises(TimeoutError):
         host.recv(timeout=NO_MESSAGE_WAIT)
@@ -61,6 +77,34 @@ def test_each_sensor_reaches_only_its_host(server, http):
         assert_no_message(second)
 
 
+# --- Acknowledgements -------------------------------------------------------
+
+def test_acknowledged_command_completes(server, http):
+    with server.host("host-01") as host:
+        result = send_trigger(http)
+        acknowledge(host, recv_json(host)["event_id"])
+        event = wait_for_status(http, result["event_id"], "completed")
+        assert event["target"] == "host-01"
+        assert event["acknowledged_at"] is not None
+        assert event["ack_latency_ms"] >= 0
+
+
+def test_failed_acknowledgement_is_recorded(server, http):
+    with server.host("host-01") as host:
+        result = send_trigger(http)
+        acknowledge(host, recv_json(host)["event_id"], "failed")
+        wait_for_status(http, result["event_id"], "failed")
+
+
+def test_unacknowledged_command_times_out(server, http):
+    """The test server uses ACK_TIMEOUT_SECONDS=1."""
+    with server.host("host-01") as host:
+        result = send_trigger(http)
+        recv_json(host)  # receive but never acknowledge
+        time.sleep(1.2)
+        wait_for_status(http, result["event_id"], "timed_out")
+
+
 # --- Protection control ------------------------------------------------------
 
 def test_disabled_protection_blocks_delivery_end_to_end(server, http):
@@ -74,9 +118,11 @@ def test_disabled_protection_blocks_delivery_end_to_end(server, http):
         sent = send_trigger(http)
         assert sent["delivery"] == "sent"
         assert recv_json(host)["event_id"] == sent["event_id"]
+        acknowledge(host, sent["event_id"])
+        wait_for_status(http, sent["event_id"], "completed")
 
     statuses = {e["event_id"]: e["status"] for e in http.get("/api/events").json()}
-    assert statuses == {ignored["event_id"]: "ignored", sent["event_id"]: "received"}
+    assert statuses == {ignored["event_id"]: "ignored", sent["event_id"]: "completed"}
 
 
 def test_dashboard_served_by_running_server(http):

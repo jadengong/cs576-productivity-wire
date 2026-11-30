@@ -31,7 +31,8 @@ class ServerProcess:
         self.process: subprocess.Popen | None = None
 
     def start(self) -> None:
-        env = {**os.environ, "DEVICE_HOSTS": json.dumps(DEVICE_HOSTS)}
+        # Short ack timeout keeps the timeout test fast; real hosts get the 5 s default.
+        env = {**os.environ, "DEVICE_HOSTS": json.dumps(DEVICE_HOSTS), "ACK_TIMEOUT_SECONDS": "1"}
         self.process = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
              "--port", str(self.port), "--log-level", "warning"],

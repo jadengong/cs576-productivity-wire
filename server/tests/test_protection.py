@@ -63,7 +63,8 @@ def test_enabled_trigger_routes_normally(client):
             "command": "switch_workspace", "target": "host-01",
             "event_id": response.json()["event_id"],
         }
-    assert client.get("/api/events").json()[0]["status"] == "received"
+    # Delivered and awaiting the host acknowledgement.
+    assert client.get("/api/events").json()[0]["status"] == "sent"
 
 
 def test_disabled_ignores_even_unmapped_sensors(client):
@@ -83,3 +84,15 @@ def test_dashboard_is_served(client):
     response = client.get("/dashboard/")
     assert response.status_code == 200
     assert "text/html" in response.headers["content-type"]
+
+
+def test_ignored_trigger_never_awaits_acknowledgement(client):
+    app.state.device_hosts = {"tripwire-01": "host-01"}
+    client.post("/api/protection/disable")
+    with client.websocket_connect("/ws/hosts/host-01"):
+        event_id = client.post("/api/triggers", json=TRIGGER).json()["event_id"]
+        assert app.state.pending == {}
+    event = client.get("/api/events").json()[0]
+    assert event["event_id"] == event_id
+    assert event["status"] == "ignored"
+    assert event["acknowledged_at"] is None

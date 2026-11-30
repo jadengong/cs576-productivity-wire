@@ -29,7 +29,7 @@ def test_accepts_and_records_trigger(client: TestClient) -> None:
     assert len(events) == 1
     assert events[0]["event_id"] == create_response.json()["event_id"]
     assert events[0]["device_id"] == "tripwire-01"
-    assert events[0]["status"] == "received"
+    assert events[0]["status"] == "unmapped"
     assert events[0]["received_at"]
 
 

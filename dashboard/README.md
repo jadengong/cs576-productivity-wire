@@ -24,5 +24,7 @@ the API with relative paths and the server has no CORS configuration.
 - **Status:** Enabled, Disabled, or Unknown when the server cannot be reached.
 - **Messages:** green after a successful enable or disable, red when a request
   fails or the server is down. The page recovers on its own when the server returns.
-- **Recent events:** received time, device, status (`received` or `ignored`), and
-  event ID. Event history is in memory and clears when the server restarts.
+- **Recent events:** received time, device, target host, status, and event ID.
+  Status follows the lifecycle in `docs/protocol.md`: `sent` while awaiting the
+  host's acknowledgement, then `completed` (green), `failed` or `timed_out` (red);
+  `host_offline`, `unmapped` and `ignored` (protection off) show in amber. Event history is in memory and clears when the server restarts.
