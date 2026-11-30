@@ -50,3 +50,20 @@ HTTP 202 confirms event acceptance. The response also contains `delivery`:
 does not confirm command execution. Host acknowledgements above remain planned.
 There is no offline replay. Duplicate host IDs are rejected. Use one worker.
 
+
+## Protection control
+
+A global, in-memory switch decides whether accepted triggers are routed. It starts
+enabled on every server start.
+
+| Method | Path | Response (200) |
+|---|---|---|
+| GET | `/api/protection` | `{"enabled": true}` |
+| POST | `/api/protection/enable` | `{"enabled": true}` |
+| POST | `/api/protection/disable` | `{"enabled": false}` |
+
+Enable and disable are idempotent. While protection is disabled, `/api/triggers`
+still returns HTTP 202 with `delivery: "ignored"`, no host command is sent, and the
+event is stored with `status: "ignored"`. Enabled triggers are stored with
+`status: "received"` and routed as described above. This switch is independent of
+the ESP32's local `/start` and `/stop` endpoints.

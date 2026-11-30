@@ -20,7 +20,8 @@ class TriggerEvent(TriggerRequest):
 
     event_id: UUID
     received_at: datetime
-    status: Literal["received"] = "received"
+    # "ignored" means protection was disabled, so no command was routed.
+    status: Literal["received", "ignored"] = "received"
 
 
 class TriggerAccepted(BaseModel):
@@ -28,7 +29,13 @@ class TriggerAccepted(BaseModel):
 
     status: Literal["accepted"] = "accepted"
     event_id: UUID
-    delivery: Literal["sent", "host_offline", "unmapped", "send_failed"]
+    delivery: Literal["sent", "host_offline", "unmapped", "send_failed", "ignored"]
+
+
+class ProtectionState(BaseModel):
+    """Whether accepted triggers are routed to desktop clients."""
+
+    enabled: bool
 
 
 class HealthResponse(BaseModel):

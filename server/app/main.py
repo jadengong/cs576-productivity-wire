@@ -4,11 +4,14 @@ from uuid import uuid4
 import json
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, status, WebSocket, WebSocketDisconnect
+from fastapi.staticfiles import StaticFiles
 
 from app.models import (
     HealthResponse,
+    ProtectionState,
     TriggerAccepted,
     TriggerEvent,
     TriggerRequest,
@@ -26,6 +29,8 @@ async def lifespan(app):
         raise ValueError("DEVICE_HOSTS must be a JSON object mapping device IDs to host IDs")
     app.state.device_hosts = routes
     app.state.hosts = {}
+    # Protection starts enabled so sensors behave as before until someone disables it.
+    app.state.protection_enabled = True
     yield
     app.state.hosts.clear()
 
@@ -50,12 +55,17 @@ def health() -> HealthResponse:
     tags=["events"],
 )
 async def create_trigger(trigger: TriggerRequest) -> TriggerAccepted:
+    enabled = app.state.protection_enabled
     event = TriggerEvent(
         **trigger.model_dump(),
         event_id=uuid4(),
         received_at=datetime.now(timezone.utc),
+        status="received" if enabled else "ignored",
     )
     event_store.add(event)
+    if not enabled:
+        # Still 202 so the sensor treats the report as delivered and does not retry.
+        return TriggerAccepted(event_id=event.event_id, delivery="ignored")
     target = app.state.device_hosts.get(trigger.device_id)
     delivery = "unmapped"
     if target:
@@ -100,3 +110,28 @@ async def connect_host(socket: WebSocket, host_id: str):
 def list_events() -> list[TriggerEvent]:
     return event_store.list()
 
+
+
+@app.get("/api/protection", response_model=ProtectionState, tags=["protection"])
+def get_protection() -> ProtectionState:
+    return ProtectionState(enabled=app.state.protection_enabled)
+
+
+@app.post("/api/protection/enable", response_model=ProtectionState, tags=["protection"])
+def enable_protection() -> ProtectionState:
+    app.state.protection_enabled = True
+    return ProtectionState(enabled=True)
+
+
+@app.post("/api/protection/disable", response_model=ProtectionState, tags=["protection"])
+def disable_protection() -> ProtectionState:
+    app.state.protection_enabled = False
+    return ProtectionState(enabled=False)
+
+
+# Same-origin dashboard: no CORS and nothing extra to start. Mounted last so API routes win.
+app.mount(
+    "/dashboard",
+    StaticFiles(directory=Path(__file__).resolve().parents[2] / "dashboard", html=True),
+    name="dashboard",
+)

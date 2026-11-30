@@ -90,7 +90,8 @@ Configure `DEVICE_HOSTS` as a JSON object mapping sensor IDs to host IDs before
 starting the server. It defaults to an empty mapping. Hosts connect at
 `/ws/hosts/{host_id}`. Duplicate host connections are rejected with code 1008.
 
-Delivery values are `sent`, `unmapped`, `host_offline`, or `send_failed`.
+Delivery values are `sent`, `unmapped`, `host_offline`, `send_failed`, or
+`ignored` (protection disabled; see below).
 All accepted triggers remain in event history. `sent` means the WebSocket send
 completed, not that the host executed the command. Offline events are not queued
 or replayed. Reconnected hosts receive only subsequent triggers.
@@ -98,3 +99,17 @@ or replayed. Reconnected hosts receive only subsequent triggers.
 This prototype uses process-local connections: run one server worker. It has no
 authentication and is intended for a trusted local demo, not public deployment.
 
+
+## Protection and dashboard
+
+Protection starts enabled. While it is disabled, triggers are still accepted and
+recorded with `status: "ignored"`, but no command is sent to any host.
+
+```bash
+curl http://127.0.0.1:8000/api/protection
+curl -X POST http://127.0.0.1:8000/api/protection/disable
+curl -X POST http://127.0.0.1:8000/api/protection/enable
+```
+
+The server also serves the dashboard at `http://127.0.0.1:8000/dashboard/`.
+See `../dashboard/README.md`.
