@@ -20,7 +20,7 @@ menu "Netserver configuration"
     config NETSERVER_SERVER_PORT
         int "Client machine's server port"
         range 1 65535
-        default 8000
+        default 3000
         help
             The first client to join the access point is selected as the server.
             Its DHCP address is used as http://<client IP>:<port>.
