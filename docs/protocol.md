@@ -64,3 +64,20 @@ or `send_failed`), or the final acknowledgement outcome (`completed`, `failed`
 or `timed_out`). Accepted acknowledgements record UTC `acknowledged_at` and
 monotonic `ack_latency_ms` from server receipt. Both fields are null until
 an acknowledgement is accepted.
+
+## Protection control
+
+A global, in-memory switch decides whether accepted triggers are routed. It starts
+enabled on every server start.
+
+| Method | Path | Response (200) |
+|---|---|---|
+| GET | `/api/protection` | `{"enabled": true}` |
+| POST | `/api/protection/enable` | `{"enabled": true}` |
+| POST | `/api/protection/disable` | `{"enabled": false}` |
+
+Enable and disable are idempotent. While protection is disabled, `/api/triggers`
+still returns HTTP 202 with `delivery: "ignored"`, no host command is sent, no
+acknowledgement is expected, and the event's final status is `ignored`. Enabled
+triggers follow the status lifecycle above. The switch lives only on the server;
+the ESP32 keeps reporting either way.

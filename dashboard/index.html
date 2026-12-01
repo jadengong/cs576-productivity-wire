@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Productivity Wire</title>
+<style>
+  :root {
+    --bg: #f6f6f4; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --line: #e2e2dd;
+    --on: #1f7a4d; --on-bg: #e6f2eb; --off: #9a5b13; --off-bg: #f8eedf;
+    --err: #b3261e; --err-bg: #fbe9e7;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161615; --panel: #1f1f1e; --text: #ececea; --muted: #9b9b96; --line: #33332f;
+      --on: #6fcf97; --on-bg: #1d3227; --off: #e3a857; --off-bg: #3a2d1b;
+      --err: #f2867d; --err-bg: #3d1f1c;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 16px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 0 0 12px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 20px; margin-bottom: 16px; }
+  .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .badge { font-weight: 600; padding: 4px 12px; border-radius: 999px; background: var(--line); color: var(--muted); }
+  .badge.on { background: var(--on-bg); color: var(--on); }
+  .badge.off { background: var(--off-bg); color: var(--off); }
+  .spacer { flex: 1; }
+  button {
+    font: inherit; padding: 8px 16px; border-radius: 8px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--panel); color: var(--text);
+  }
+  button:hover:not(:disabled) { border-color: var(--muted); }
+  button:disabled { opacity: .45; cursor: default; }
+  #message { margin: 16px 0 0; padding: 10px 12px; border-radius: 8px; display: none; }
+  #message.ok { display: block; background: var(--on-bg); color: var(--on); }
+  #message.error { display: block; background: var(--err-bg); color: var(--err); }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 8px 8px 8px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 500; }
+  /* Event status lifecycle: received -> sent -> completed | failed | timed_out */
+  td.completed { color: var(--on); }
+  td.failed, td.timed_out, td.send_failed { color: var(--err); }
+  td.host_offline, td.unmapped, td.ignored { color: var(--off); }
+  .mono { font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
+  .empty { color: var(--muted); padding: 12px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Productivity Wire</h1>
+  <p class="sub">When protection is on, tripwire triggers switch the desktop to its safe workspace.</p>
+
+  <section>
+    <h2>Protection</h2>
+    <div class="row">
+      <span id="status" class="badge">Loading…</span>
+      <span class="spacer"></span>
+      <button id="enable" type="button">Enable</button>
+      <button id="disable" type="button">Disable</button>
+    </div>
+    <p id="message" role="status" aria-live="polite"></p>
+  </section>
+
+  <section>
+    <h2>Recent events</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Received</th><th>Device</th><th>Target</th><th>Status</th><th>Event ID</th></tr></thead>
+        <tbody id="events"></tbody>
+      </table>
+    </div>
+    <p id="no-events" class="empty">No triggers yet.</p>
+  </section>
+</main>
+
+<script>
+  const MAX_EVENTS = 20;
+  const POLL_MS = 3000;
+  const $ = (id) => document.getElementById(id);
+  let serverDown = false;
+
+  function showMessage(text, kind) {
+    const el = $("message");
+    el.textContent = text;
+    el.className = kind;
+  }
+
+  async function api(path, options) {
+    let response;
+    try {
+      response = await fetch(path, options);
+    } catch {
+      throw new Error("Cannot reach the server. Is uvicorn running?");
+    }
+    if (!response.ok) throw new Error(`Server returned HTTP ${response.status} for ${path}`);
+    return response.json();
+  }
+
+  function renderProtection(enabled) {
+    const badge = $("status");
+    badge.textContent = enabled ? "Enabled" : "Disabled";
+    badge.className = "badge " + (enabled ? "on" : "off");
+    $("enable").disabled = enabled;
+    $("disable").disabled = !enabled;
+  }
+
+  function renderEvents(events) {
+    const body = $("events");
+    body.replaceChildren();
+    for (const event of events.slice(0, MAX_EVENTS)) {
+      const row = body.insertRow();
+      const cells = [
+        new Date(event.received_at).toLocaleTimeString(),
+        event.device_id,
+        event.target ?? "—",
+        event.status,
+        event.event_id,
+      ];
+      cells.forEach((value, i) => {
+        const cell = row.insertCell();
+        cell.textContent = value;  // textContent, never innerHTML: device IDs come from sensors
+        if (i === 3) cell.className = value;
+        if (i === 4) cell.classList.add("mono");
+      });
+    }
+    $("no-events").style.display = events.length ? "none" : "block";
+  }
+
+  async function refresh() {
+    try {
+      const [protection, events] = await Promise.all([api("/api/protection"), api("/api/events")]);
+      renderProtection(protection.enabled);
+      renderEvents(events);
+      if (serverDown) showMessage("Reconnected to the server.", "ok");
+      serverDown = false;
+    } catch (error) {
+      serverDown = true;
+      $("status").textContent = "Unknown";
+      $("status").className = "badge";
+      showMessage(error.message, "error");
+    }
+  }
+
+  async function setProtection(action) {
+    $("enable").disabled = $("disable").disabled = true;
+    try {
+      const state = await api(`/api/protection/${action}`, { method: "POST" });
+      renderProtection(state.enabled);
+      showMessage(state.enabled ? "Protection enabled. Triggers will switch workspaces."
+                                : "Protection disabled. Triggers will be recorded but ignored.", "ok");
+      await refresh();
+    } catch (error) {
+      // Skip refresh here so its generic error doesn't overwrite this specific one.
+      $("enable").disabled = $("disable").disabled = false;
+      showMessage(`Could not ${action} protection: ${error.message}`, "error");
+    }
+  }
+
+  $("enable").addEventListener("click", () => setProtection("enable"));
+  $("disable").addEventListener("click", () => setProtection("disable"));
+  refresh();
+  setInterval(refresh, POLL_MS);
+</script>
+</body>
+</html>
